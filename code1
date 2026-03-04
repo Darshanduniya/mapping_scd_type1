@@ -1,0 +1,245 @@
+# Banking Management System (with SCD Type 1)
+
+import mysql.connector
+
+# Establishing connection to the MySQL database
+mydb = mysql.connector.connect(
+    host="localhost",
+    user="root",
+    password="password",
+    database="banking_db"
+)
+
+mycursor = mydb.cursor()
+
+# ---------------------------------------------------------------------------
+# SCD Type 1: Overwrite existing records with latest values (no history)
+# - If business key exists in target → UPDATE all attributes
+# - If business key is new → INSERT
+# ---------------------------------------------------------------------------
+
+def ensure_staging_table():
+    """Create staging table for SCD Type 1 load if not exists."""
+    mycursor.execute("""
+        CREATE TABLE IF NOT EXISTS accounts_staging (
+            name VARCHAR(255),
+            acc_no VARCHAR(50) PRIMARY KEY,
+            dob DATE,
+            address VARCHAR(500),
+            phone VARCHAR(20),
+            balance DECIMAL(15,2)
+        )
+    """)
+    mydb.commit()
+
+def scd_type1_merge_from_staging():
+    """
+    SCD Type 1: Merge staging data into accounts.
+    Existing accounts (by acc_no) are overwritten; new accounts are inserted.
+    """
+    ensure_staging_table()
+    mycursor.execute("SELECT name, acc_no, dob, address, phone, balance FROM accounts_staging")
+    source_rows = mycursor.fetchall()
+    if not source_rows:
+        print("No records in accounts_staging. Insert rows there first, then run sync.")
+        return
+    inserted = updated = 0
+    for row in source_rows:
+        name, acc_no, dob, address, phone, balance = row
+        mycursor.execute("SELECT 1 FROM accounts WHERE acc_no = %s", (acc_no,))
+        exists = mycursor.fetchone()
+        if exists:
+            mycursor.execute("""
+                UPDATE accounts
+                SET name = %s, dob = %s, address = %s, phone = %s, balance = %s
+                WHERE acc_no = %s
+            """, (name, dob, address, phone, balance, acc_no))
+            updated += 1
+        else:
+            mycursor.execute("""
+                INSERT INTO accounts (name, acc_no, dob, address, phone, balance)
+                VALUES (%s, %s, %s, %s, %s, %s)
+            """, (name, acc_no, dob, address, phone, balance))
+            inserted += 1
+    mydb.commit()
+    print(f"SCD Type 1 sync done: {inserted} inserted, {updated} updated.")
+
+def scd_type1_merge_from_list(source_data):
+    """
+    SCD Type 1: Merge a list of (name, acc_no, dob, address, phone, balance) into accounts.
+    Useful when source is in-memory (e.g. from CSV or API).
+    """
+    inserted = updated = 0
+    for row in source_data:
+        name, acc_no, dob, address, phone, balance = row
+        mycursor.execute("SELECT 1 FROM accounts WHERE acc_no = %s", (acc_no,))
+        exists = mycursor.fetchone()
+        if exists:
+            mycursor.execute("""
+                UPDATE accounts
+                SET name = %s, dob = %s, address = %s, phone = %s, balance = %s
+                WHERE acc_no = %s
+            """, (name, dob, address, phone, balance, acc_no))
+            updated += 1
+        else:
+            mycursor.execute("""
+                INSERT INTO accounts (name, acc_no, dob, address, phone, balance)
+                VALUES (%s, %s, %s, %s, %s, %s)
+            """, (name, acc_no, dob, address, phone, balance))
+            inserted += 1
+    mydb.commit()
+    return inserted, updated
+
+def create_account():
+    name = input("Enter Name: ")
+    acc_no = input("Enter Account Number: ")
+    dob = input("Enter Date of Birth (YYYY-MM-DD): ")
+    address = input("Enter Address: ")
+    phone = input("Enter Phone Number: ")
+    opening_balance = int(input("Enter Opening Balance: "))
+    
+    sql = "INSERT INTO accounts (name, acc_no, dob, address, phone, balance) VALUES (%s, %s, %s, %s, %s, %s)"
+    val = (name, acc_no, dob, address, phone, opening_balance)
+    
+    mycursor.execute(sql, val)
+    mydb.commit()
+    print("Account Created Successfully!")
+
+def deposit_amount():
+    acc_no = input("Enter Account Number: ")
+    amount = int(input("Enter Amount to Deposit: "))
+    
+    mycursor.execute("SELECT balance FROM accounts WHERE acc_no = %s", (acc_no,))
+    result = mycursor.fetchone()
+    
+    if result:
+        new_balance = result[0] + amount
+        mycursor.execute("UPDATE accounts SET balance = %s WHERE acc_no = %s", (new_balance, acc_no))
+        mydb.commit()
+        print("Amount Deposited Successfully!")
+    else:
+        print("Account Not Found!")
+
+def withdraw_amount():
+    acc_no = input("Enter Account Number: ")
+    amount = int(input("Enter Amount to Withdraw: "))
+    
+    mycursor.execute("SELECT balance FROM accounts WHERE acc_no = %s", (acc_no,))
+    result = mycursor.fetchone()
+    
+    if result:
+        if result[0] >= amount:
+            new_balance = result[0] - amount
+            mycursor.execute("UPDATE accounts SET balance = %s WHERE acc_no = %s", (new_balance, acc_no))
+            mydb.commit()
+            print("Amount Withdrawn Successfully!")
+        else:
+            print("Insufficient Balance!")
+    else:
+        print("Account Not Found!")
+
+def balance_enquiry():
+    acc_no = input("Enter Account Number: ")
+    mycursor.execute("SELECT balance FROM accounts WHERE acc_no = %s", (acc_no,))
+    result = mycursor.fetchone()
+    
+    if result:
+        print(f"Current Balance: {result[0]}")
+    else:
+        print("Account Not Found!")
+
+def display_details():
+    acc_no = input("Enter Account Number: ")
+    mycursor.execute("SELECT * FROM accounts WHERE acc_no = %s", (acc_no,))
+    result = mycursor.fetchone()
+    
+    if result:
+        print(f"Name: {result[0]}")
+        print(f"Account No: {result[1]}")
+        print(f"DOB: {result[2]}")
+        print(f"Address: {result[3]}")
+        print(f"Phone: {result[4]}")
+        print(f"Balance: {result[5]}")
+    else:
+        print("Account Not Found!")
+
+def close_account():
+    acc_no = input("Enter Account Number: ")
+    mycursor.execute("DELETE FROM accounts WHERE acc_no = %s", (acc_no,))
+    mydb.commit()
+    print("Account Closed Successfully!")
+
+def update_account_details():
+    """SCD Type 1 style: overwrite account attributes with new values (no history)."""
+    acc_no = input("Enter Account Number: ")
+    mycursor.execute("SELECT * FROM accounts WHERE acc_no = %s", (acc_no,))
+    result = mycursor.fetchone()
+    if not result:
+        print("Account Not Found!")
+        return
+    print("Leave blank to keep current value.")
+    name = input(f"Name [{result[0]}]: ").strip() or result[0]
+    dob = input(f"DOB (YYYY-MM-DD) [{result[2]}]: ").strip() or result[2]
+    address = input(f"Address [{result[3]}]: ").strip() or result[3]
+    phone = input(f"Phone [{result[4]}]: ").strip() or result[4]
+    mycursor.execute("""
+        UPDATE accounts SET name = %s, dob = %s, address = %s, phone = %s
+        WHERE acc_no = %s
+    """, (name, dob, address, phone, acc_no))
+    mydb.commit()
+    print("Account details updated (SCD Type 1: overwritten).")
+
+def load_staging_from_input():
+    """Add one record to staging table for SCD Type 1 sync demo."""
+    ensure_staging_table()
+    name = input("Name: ")
+    acc_no = input("Account Number: ")
+    dob = input("DOB (YYYY-MM-DD): ")
+    address = input("Address: ")
+    phone = input("Phone: ")
+    balance = float(input("Balance: "))
+    mycursor.execute("""
+        INSERT INTO accounts_staging (name, acc_no, dob, address, phone, balance)
+        VALUES (%s, %s, %s, %s, %s, %s)
+        ON DUPLICATE KEY UPDATE name=%s, dob=%s, address=%s, phone=%s, balance=%s
+    """, (name, acc_no, dob, address, phone, balance, name, dob, address, phone, balance))
+    mydb.commit()
+    print("Added to staging.")
+
+while True:
+    print("\n--- BANK MANAGEMENT SYSTEM ---")
+    print("1. Create Account")
+    print("2. Deposit Amount")
+    print("3. Withdraw Amount")
+    print("4. Balance Enquiry")
+    print("5. Display Account Details")
+    print("6. Close Account")
+    print("7. Update Account Details (SCD Type 1)")
+    print("8. Add to Staging (for SCD Type 1 sync)")
+    print("9. SCD Type 1: Sync from Staging to Accounts")
+    print("0. Exit")
+    
+    choice = input("Enter Choice (0-9): ")
+    
+    if choice == '1':
+        create_account()
+    elif choice == '2':
+        deposit_amount()
+    elif choice == '3':
+        withdraw_amount()
+    elif choice == '4':
+        balance_enquiry()
+    elif choice == '5':
+        display_details()
+    elif choice == '6':
+        close_account()
+    elif choice == '7':
+        update_account_details()
+    elif choice == '8':
+        load_staging_from_input()
+    elif choice == '9':
+        scd_type1_merge_from_staging()
+    elif choice == '0':
+        break
+    else:
+        print("Invalid Choice!")
